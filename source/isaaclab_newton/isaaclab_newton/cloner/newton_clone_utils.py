@@ -39,7 +39,7 @@ def add_deformable_from_usd(builder: ModelBuilder, stage: Usd.Stage, geometry: D
         Replace this importer with native ``add_usd`` when Isaac Lab's authored schemas and
         Newton material attributes have parity (newton-physics/newton#3036 and #3038).
         The native USD importer landed in #3192; that alone does not establish material parity.
-        Remove private group recording when the pinned Newton includes #3326's native recording.
+        Newton 1.6 requires explicit group recording; newer releases record groups in ``add_mesh``.
     """
     prim = stage.GetPrimAtPath(geometry.root_path)
     material = UsdShade.MaterialBindingAPI(prim).ComputeBoundMaterial(materialPurpose="physics")[0].GetPrim()
@@ -70,6 +70,8 @@ def add_deformable_from_usd(builder: ModelBuilder, stage: Usd.Stage, geometry: D
         label=geometry.root_path,
         **material_kwargs,
     )
+    if hasattr(builder, "surface_label"):
+        return
     particle_range = (particle_start, builder.particle_count)
     if geometry.deformable_type == "volume":
         builder._record_soft_group(geometry.root_path, particle_range, (tet_start, len(builder.tet_indices)))
@@ -109,7 +111,9 @@ def add_visual_deformables_to_sources(
                 mesh = dict(vertices=entry.vertices, indices=entry.indices, density=1000.0)
                 mesh.update(k_mu=1e5, k_lambda=1e5, k_damp=0.0)
             add_mesh(label=entry.vis_mesh_path, **mesh, **pose)
-            # Remove private recording when the pinned Newton includes #3326.
+            if hasattr(builder, "surface_label"):
+                continue
+            # Newton 1.6 does not record the group when adding the mesh.
             particle_range = particle_start, builder.particle_count
             if surface:
                 tri_range, edge_range = (tri_start, len(builder.tri_indices)), (edge_start, len(builder.edge_indices))

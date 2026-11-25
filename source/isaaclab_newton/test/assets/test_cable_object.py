@@ -62,6 +62,11 @@ class _ProxyCableSceneCfg(_CableSceneCfg):
 
 
 def _expected_segment_state(cable, state, model) -> tuple[torch.Tensor, torch.Tensor]:
+    if cable.root_view.link_count == cable.num_segments:
+        return (
+            wp.to_torch(cable.root_view.get_link_transforms(state)[:, 0]),
+            wp.to_torch(cable.root_view.get_link_velocities(state)[:, 0]),
+        )
     root_body_ids = wp.to_torch(cable.root_view.get_attribute("joint_parent", model)[:, 0, 0]).long()
     root_pose = wp.to_torch(state.body_q)[root_body_ids].unsqueeze(1)
     root_velocity = wp.to_torch(state.body_qd)[root_body_ids].unsqueeze(1)

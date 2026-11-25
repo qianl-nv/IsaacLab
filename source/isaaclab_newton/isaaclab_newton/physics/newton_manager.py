@@ -164,6 +164,26 @@ def create_newton_builder(cfg: NewtonBuilderCfg) -> ModelBuilder:
     return ModelBuilder()
 
 
+def _deformable_particle_ranges(builder: ModelBuilder) -> dict[str, tuple[int, int, str]]:
+    """Return each deformable's particle offset, count, and surface/volume kind."""
+    if hasattr(builder, "surface_label"):
+        groups = (
+            (builder.surface_label, builder._surface_particle_start, builder._surface_particle_end, "surface"),
+            (builder.volume_label, builder._volume_particle_start, builder._volume_particle_end, "volume"),
+        )
+    else:
+        # The upstream-pinned Newton 1.6 stores these ranges under the mesh construction names.
+        groups = (
+            (builder._cloth_label, builder._cloth_particle_start, builder._cloth_particle_end, "surface"),
+            (builder._soft_label, builder._soft_particle_start, builder._soft_particle_end, "volume"),
+        )
+    ranges = {}
+    for labels, starts, ends, kind in groups:
+        for label, start, end in zip(labels, starts, ends, strict=True):
+            ranges[label] = (start, end - start, kind)
+    return ranges
+
+
 class NewtonBackend:
     """Own one finalized Newton model and its native state and control buffers."""
 
@@ -171,18 +191,7 @@ class NewtonBackend:
         builder = SimulationContext.instance().get_or_create_backend(NewtonBuilderCfg(physics_cfg=cfg.physics_cfg))
         self.model = builder.finalize(device=cfg.device)
         self.particle_ranges: dict[str, tuple[int, int]] = {}
-        # Newton 1.6 preserves groups through builder replication but not finalization.
-        # Remove this snapshot when the pinned Newton includes newton-physics/newton#3326.
-        self.deformable_ranges = {
-            label: (start, end - start, kind)
-            for family, kind in (("cloth", "surface"), ("soft", "volume"))
-            for label, start, end in zip(
-                getattr(builder, f"_{family}_label"),
-                getattr(builder, f"_{family}_particle_start"),
-                getattr(builder, f"_{family}_particle_end"),
-                strict=True,
-            )
-        }
+        self.deformable_ranges = _deformable_particle_ranges(builder)
         self.model.num_envs = self.model.world_count
         simulation = isinstance(cfg.physics_cfg, NewtonCfg)
         soft_contact = cfg.physics_cfg.soft_contact_cfg if simulation else None

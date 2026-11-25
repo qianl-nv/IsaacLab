@@ -25,7 +25,10 @@ class NewtonVBDManager(NewtonManager):
     @classmethod
     def _create_solver(cls, model: Model, solver_cfg: VBDSolverCfg) -> SolverVBD:
         """Construct the configured VBD solver."""
-        return SolverVBD(model, **cls._filter_solver_kwargs(SolverVBD, solver_cfg))
+        kwargs = cls._filter_solver_kwargs(SolverVBD, solver_cfg)
+        if solver_cfg.rigid_compliant_alm is None:
+            kwargs.pop("rigid_compliant_alm", None)
+        return SolverVBD(model, **kwargs)
 
     @classmethod
     def _build_solver(cls, model: Model, solver_cfg: VBDSolverCfg) -> None:

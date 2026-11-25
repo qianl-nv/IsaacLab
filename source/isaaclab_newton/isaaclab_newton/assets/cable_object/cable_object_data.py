@@ -73,13 +73,18 @@ class CableObjectData(BaseCableObjectData):
         model = SimulationManager.get_model()
         state = SimulationManager.get_state_0()
         self._num_instances = self._root_view.count
-        self._num_segments = self._root_view.link_count + 1
-        self._sim_bind_root_body_ids = self._root_view.get_attribute("joint_parent", model)[:, 0, 0].contiguous()
-        self._sim_bind_link_body_ids = self._root_view.get_attribute("joint_child", model)[:, 0].contiguous()
+        root_parents = self._root_view.get_attribute("joint_parent", model)[:, 0, 0].contiguous()
+        children = self._root_view.get_attribute("joint_child", model)[:, 0]
+        has_free_root = bool((root_parents.numpy() == -1).all())
+        # A free root joint owns the first segment; legacy rods expose it only as the first joint's parent.
+        first_link = 1 if has_free_root else 0
+        self._num_segments = self._root_view.link_count + 1 - first_link
+        self._sim_bind_root_body_ids = children[:, 0].contiguous() if has_free_root else root_parents
+        self._sim_bind_link_body_ids = children[:, first_link:].contiguous()
         self._sim_bind_root_pose_w = state.body_q[self._sim_bind_root_body_ids]
         self._sim_bind_root_velocity_w = state.body_qd[self._sim_bind_root_body_ids]
-        self._sim_bind_link_pose_w = self._root_view.get_link_transforms(state)[:, 0]
-        self._sim_bind_link_velocity_w = self._root_view.get_link_velocities(state)[:, 0]
+        self._sim_bind_link_pose_w = self._root_view.get_link_transforms(state)[:, 0, first_link:]
+        self._sim_bind_link_velocity_w = self._root_view.get_link_velocities(state)[:, 0, first_link:]
 
     def _create_buffers(self) -> None:
         """Create cable state buffers."""

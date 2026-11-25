@@ -284,7 +284,7 @@ class _FakeNewtonActuator:
     """Newton-actuator stand-in; a plain class so the view's mapping cache can hash it."""
 
     def __init__(self, controller, indices):
-        self.controller = controller
+        self.drive = controller
         self.delay = None
         self.clamping = []
         self.indices = indices
@@ -327,7 +327,7 @@ class NativeGainFakeActuatorControl(NativeFakeActuatorControl):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         size = self.num_instances * self.num_joints
-        self.newton_actuator.controller = SimpleNamespace(
+        self.newton_actuator.drive = SimpleNamespace(
             kp=wp.zeros(size, dtype=wp.float32, device=self.device),
             kd=wp.zeros(size, dtype=wp.float32, device=self.device),
         )
@@ -336,7 +336,7 @@ class NativeGainFakeActuatorControl(NativeFakeActuatorControl):
     def native_gains(self) -> dict[str, torch.Tensor]:
         """Live torch views over the controller-owned gain storage."""
         shape = (self.num_instances, self.num_joints)
-        controller = self.newton_actuator.controller
+        controller = self.newton_actuator.drive
         return {
             attr: wp.to_torch(getattr(controller, attr)).view(shape)
             for attr in ("kp", "kd")
@@ -741,9 +741,9 @@ def test_native_group_parameters_route_through_the_collection_door(env_ids):
     # and direct modification of the controller storage is observed by the door reads.
     group = collection["native"]
     assert group is control.newton_actuator
-    wp.to_torch(group.controller.kp).view(2, 3)[0, 0] = 21.0
+    wp.to_torch(group.drive.kp).view(2, 3)[0, 0] = 21.0
     assert read_group_parameter(collection, "native", "controller", "kp")[0, 0] == 21.0
-    wp.to_torch(group.controller.kp).view(2, 3)[0, 0] = 2.0
+    wp.to_torch(group.drive.kp).view(2, 3)[0, 0] = 2.0
 
     # The single write path patches the controller storage in place over an env/joint selection.
     write_group_parameter(
@@ -766,7 +766,7 @@ def test_native_group_parameters_route_through_the_collection_door(env_ids):
 
     # A parameter the controllers do not expose raises instead of falling back to stale values.
     unsupported_control = NativeGainFakeActuatorControl()
-    del unsupported_control.newton_actuator.controller.kd
+    del unsupported_control.newton_actuator.drive.kd
     unsupported = ActuatorCollection(
         {"native": _ideal_cfg([".*"], stiffness=11.0, damping=1.1, effort_limit=100.0)}, unsupported_control
     )

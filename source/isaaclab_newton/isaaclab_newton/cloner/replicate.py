@@ -37,6 +37,7 @@ from isaaclab_newton.cloner.newton_clone_utils import (
     replicate_builder_mapping,
 )
 from isaaclab_newton.physics import NewtonBuilderCfg, NewtonCfg, NewtonManager
+from isaaclab_newton.physics.newton_manager import _deformable_particle_ranges
 from isaaclab_newton.sim.spawners.mpm.mpm import _SIMULATION_POINTS_SUFFIX
 
 if TYPE_CHECKING:
@@ -267,14 +268,8 @@ def _replicate_newton(
     if simulation:
         NewtonManager._cable_bindings = cable_bindings
         geometry = expand_deformable_entries(entries, plan, env_ids, positions, imported_sources=source_builders)
-        ranges = {
-            label: start
-            for family in ("cloth", "soft")
-            for label, start in zip(
-                getattr(builder, f"_{family}_label"), getattr(builder, f"_{family}_particle_start"), strict=True
-            )
-        }
-        offsets = [ranges[entry.root_path] for entry in geometry]
+        ranges = _deformable_particle_ranges(builder)
+        offsets = [ranges[entry.root_path][0] for entry in geometry]
         batches = deformable_geometry_batches(geometry, offsets, device=sim.device)
         if visual_ranges:
             batches.append((SceneDataFormat.Points(), visual_ranges))

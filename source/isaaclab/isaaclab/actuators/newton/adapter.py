@@ -27,7 +27,7 @@ import torch
 import warp as wp
 from newton import Model
 from newton._src.utils.selection import FrequencyLayout
-from newton.actuators import Actuator, Clamping, Delay
+from newton.actuators import Actuator, ClampingBase, Delay
 from newton.selection import ArticulationView
 
 from ...utils import index_fill_
@@ -441,7 +441,7 @@ def resolve_actuator_component(actuator: Actuator, component: str, attr: str) ->
     unknown component names or ambiguous clamping matches.
     """
     if component == "controller":
-        owner = actuator.controller
+        owner = actuator.drive
     elif component == "delay":
         owner = getattr(actuator, "delay", None)
     elif component == "clamping":
@@ -489,6 +489,9 @@ class LightArticulationView:
     get_actuator_parameter = ArticulationView.get_actuator_parameter
     set_actuator_parameter = ArticulationView.set_actuator_parameter
     _get_actuator_dof_mapping = ArticulationView._get_actuator_dof_mapping
+    # Newton 1.8 separates mapping construction from its cache lookup.
+    if hasattr(ArticulationView, "_create_actuator_dof_mapping"):
+        _create_actuator_dof_mapping = ArticulationView._create_actuator_dof_mapping
 
     def _resolve_world_mask(self, mask: Sequence[bool] | wp.array | None) -> wp.array:
         """Normalize a world mask independently of the installed Newton version."""
@@ -559,7 +562,7 @@ def _actuator_signature(
     for comp_cls, resolved in component_arguments:
         if issubclass(comp_cls, Delay):
             has_delay = True
-        elif issubclass(comp_cls, Clamping):
+        elif issubclass(comp_cls, ClampingBase):
             clamping_key.append((comp_cls, shared_key(comp_cls, resolved)))
 
     return (controller_class, has_delay, tuple(clamping_key), shared_key(controller_class, controller_arguments))
@@ -639,12 +642,12 @@ def _create_actuators_from_usd(
 
     groups: dict[tuple, list[_ResolvedActuatorSpec]] = defaultdict(list)
     for local_idx, parsed in sorted(parsed_per_joint.items()):
-        controller_arguments = parsed.controller_class.resolve_arguments(dict(parsed.controller_kwargs))
+        controller_arguments = parsed.drive_class.resolve_arguments(dict(parsed.drive_kwargs))
         component_arguments = [
             (comp_cls, comp_cls.resolve_arguments(comp_kwargs)) for comp_cls, comp_kwargs in parsed.component_specs
         ]
-        sig = _actuator_signature(parsed.controller_class, controller_arguments, component_arguments)
-        groups[sig].append((local_idx, parsed.controller_class, controller_arguments, component_arguments))
+        sig = _actuator_signature(parsed.drive_class, controller_arguments, component_arguments)
+        groups[sig].append((local_idx, parsed.drive_class, controller_arguments, component_arguments))
 
     actuators = []
     for grouped_specs in groups.values():
@@ -673,7 +676,7 @@ def _create_actuators_from_usd(
 
         # Components (delay + clampings)
         clamping_components = [
-            [(comp_cls, resolved) for comp_cls, resolved in components if issubclass(comp_cls, Clamping)]
+            [(comp_cls, resolved) for comp_cls, resolved in components if issubclass(comp_cls, ClampingBase)]
             for components in resolved_components
         ]
         delay_arguments = [
@@ -710,7 +713,7 @@ def _create_actuators_from_usd(
 
         actuator = Actuator(
             indices=indices,
-            controller=controller,
+            drive=controller,
             delay=delay,
             clamping=clampings if clampings else None,
             control_target_pos_attr="joint_target_pos",

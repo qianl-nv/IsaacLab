@@ -252,7 +252,7 @@ def _run_simulation(
             for act in SimulationManager.get_model().actuators:
                 actuator_info.append(
                     {
-                        "controller_type": type(act.controller).__name__,
+                        "controller_type": type(act.drive).__name__,
                         "clamping_types": sorted(type(c).__name__ for c in (act.clamping or [])),
                         "has_delay": act.delay is not None,
                     }
