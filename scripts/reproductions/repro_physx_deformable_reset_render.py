@@ -3,24 +3,22 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Capture PhysX deformable reset geometry before and after one physics step.
+"""Record the first two observations after each PhysX deformable reset.
 
 Run from the Lab root, with the isaacsim and tetrahedralization extras installed::
 
     uv run python scripts/reproductions/repro_physx_deformable_reset_render.py \\
         --output /tmp/physx-deformable-reset
 
-Add --hard-reset to also call sim.reset() before each episode reset. No Arena,
-robot, policy, remote assets, or simulation-source modifications are required.
+Add --hard-reset to use record_demos' simulation-reset sequence. The standard
+Lab recorder saves reset_frames.hdf5; its first two RGB observations are also
+exported as PNGs. No teleop device, robot, or downloaded assets are needed.
 """
 
 import argparse
-import json
-from importlib.metadata import version
 from pathlib import Path
-from types import SimpleNamespace
 
-import numpy as np
+import h5py
 import torch
 from isaaclab_isaacsim.renderers import IsaacRtxRendererCfg
 from isaaclab_isaacsim.sim.schemas import PhysxDeformableBodyCfg
@@ -30,15 +28,19 @@ from PIL import Image
 import isaaclab.sim as sim_utils
 from isaaclab.app import add_launcher_args, launch_simulation
 from isaaclab.assets import AssetBaseCfg, DeformableObjectCfg, RigidObjectCfg
+from isaaclab.envs import ManagerBasedEnvCfg, mdp
+from isaaclab.envs.mdp.recorders.recorders_cfg import ActionStateRecorderManagerCfg
+from isaaclab.managers import EventTermCfg, ObservationGroupCfg, ObservationTermCfg, SceneEntityCfg
 from isaaclab.scene import InteractiveSceneCfg
 from isaaclab.sensors import CameraCfg
 from isaaclab.sim.schemas import OmniPhysicsDeformableBodyCfg
-from isaaclab.utils import configclass, instantiate
+from isaaclab.utils import configclass
 from isaaclab.utils.math import create_rotation_matrix_from_view, quat_from_matrix
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--output", type=Path, required=True)
 parser.add_argument("--hard-reset", action="store_true")
+parser.add_argument("--reset-renders", type=int, default=1)
 parser.add_argument("--physics", default="isaacsim_physx", choices=["isaacsim_physx"])
 add_launcher_args(parser)
 args = parser.parse_args()
@@ -87,91 +89,76 @@ class ResetSceneCfg(InteractiveSceneCfg):
     )
 
 
-def capture(sim, scene, label):
-    """Render without stepping, then save pixels and read back native physics state."""
-    sim.render()  # Advance render generation, avoiding the stale RTX-camera cache issue.
-    scene["camera"].update(0.0, force_recompute=True)
-    rgb = scene["camera"].data.output["rgb"].torch[0, ..., :3].cpu().numpy()
-    Image.fromarray(rgb).save(args.output / f"{label}.png")
-    colors = rgb.astype(float)
-    record = {"label": label, "physics_step": sim.get_physics_step_count()}
-    for name, channel in (("soft", 1), ("rigid", 0)):
-        other_channels = [index for index in range(3) if index != channel]
-        mask = (colors[..., channel] > 40) & (colors[..., channel] > 1.5 * colors[..., other_channels].max(axis=-1))
-        rows, columns = np.nonzero(mask)
-        record[f"{name}_pixels"] = len(rows)
-        record[f"{name}_image_center_px"] = [float(columns.mean()), float(rows.mean())] if len(rows) else None
-    record["soft_center_W"] = scene["soft"].root_view.get_simulation_nodal_positions().numpy()[0].mean(axis=0).tolist()
-    record["rigid_position_W"] = scene["rigid"].root_view.get_transforms().numpy()[0, :3].tolist()
-    print(json.dumps(record), flush=True)
-    return record
+@configclass
+class EmptyActionsCfg:
+    """No control actions are needed for the freely floating cubes."""
+
+
+@configclass
+class CameraObservationsCfg(ObservationGroupCfg):
+    """Raw camera observations saved by Lab's standard pre-step recorder."""
+
+    concatenate_terms = False
+    rgb = ObservationTermCfg(func=mdp.image_rgb, params={"sensor_cfg": SceneEntityCfg("camera"), "normalize": False})
 
 
 def main():
-    """Compare three reset captures with extra render-only and one-step controls."""
+    """Follow record_demos' reset, step, and export loop with empty actions."""
     args.output.mkdir(parents=True, exist_ok=True)
-    sim_cfg = sim_utils.SimulationCfg(dt=1.0 / 120.0, gravity=(0.0, 0.0, 0.0), device=args.device)
-    scene_cfg = ResetSceneCfg(num_envs=1, env_spacing=0.0)
-    records = []
-    comparisons = []
-    with launch_simulation(SimpleNamespace(sim=sim_cfg, scene=scene_cfg), args):
-        sim = sim_utils.SimulationContext(sim_cfg)
-        scene = instantiate(scene_cfg)
-        sim.reset()
-        # Warm up camera resources before testing reset-time geometry publication.
-        for _ in range(16):
-            scene.write_data_to_sim()
-            sim.step()
-            scene.update(sim_cfg.dt)
-            _ = scene["camera"].data.output["rgb"]
-        for episode, x_W in enumerate((-0.25, 0.25, -0.15), start=1):
-            records.append(capture(sim, scene, f"episode_{episode}_before_reset"))
-            if args.hard_reset:
-                sim.reset()
-            nodal_state = scene["soft"].data.default_nodal_state_w.torch.clone()
-            nodal_state[..., 0] += x_W
-            nodal_state[..., 3:] = 0.0
-            scene["soft"].write_nodal_state_to_sim_index(nodal_state)
-            rigid_pose = scene["rigid"].data.default_root_pose.torch.clone()
-            rigid_pose[:, 0] += x_W
-            scene["rigid"].write_root_link_pose_to_sim_index(root_pose=rigid_pose)
-            scene["rigid"].write_root_com_velocity_to_sim_index(
-                root_velocity=scene["rigid"].data.default_root_vel.torch
-            )
-            scene.reset()
-            scene.write_data_to_sim()
-            sim.forward()
-            before_step = scene["soft"].root_view.get_simulation_nodal_positions().numpy().copy()
-            np.testing.assert_allclose(before_step, nodal_state[..., :3].cpu().numpy(), atol=1e-6)
-            reset_record = capture(sim, scene, f"episode_{episode}_reset_frame_0")
-            records.append(reset_record)
-            for repeat in range(1, 4):
-                records.append(capture(sim, scene, f"episode_{episode}_extra_render_{repeat}"))
-            scene.write_data_to_sim()
-            sim.step()
-            scene.update(sim_cfg.dt)
-            step_record = capture(sim, scene, f"episode_{episode}_after_one_step")
-            records.append(step_record)
-            after_step = scene["soft"].root_view.get_simulation_nodal_positions().numpy()
-            comparison = {
-                "episode": episode,
-                "reset_translation_x_m": x_W,
-                "max_node_movement_after_step_m": float(np.linalg.norm(after_step - before_step, axis=-1).max()),
-            }
-            for name in ("soft", "rigid"):
-                first = reset_record[f"{name}_image_center_px"]
-                last = step_record[f"{name}_image_center_px"]
-                assert first is not None and last is not None, f"{name} is not visible in both captures"
-                comparison[f"{name}_reset_image_error_px"] = float(np.linalg.norm(np.subtract(first, last)))
-            comparisons.append(comparison)
-            print(json.dumps(comparison), flush=True)
-        report = {
-            "hard_reset": args.hard_reset,
-            "versions": {name: version(name) for name in ("isaaclab", "isaacsim", "warp-lang", "torch")},
-            "records": records,
-            "comparisons": comparisons,
-        }
-        (args.output / "results.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    cfg = ManagerBasedEnvCfg(
+        seed=42,
+        sim=sim_utils.SimulationCfg(dt=1.0 / 120.0, gravity=(0.0, 0.0, 0.0), device=args.device),
+        scene=ResetSceneCfg(num_envs=1, env_spacing=0.0),
+        decimation=1,
+        actions=EmptyActionsCfg(),
+        observations={"policy": CameraObservationsCfg()},
+        # Refresh RTX without advancing physics; this isolates the stale-geometry issue.
+        num_rerenders_on_reset=args.reset_renders,
+        events={
+            "soft_reset": EventTermCfg(
+                func=mdp.reset_nodal_state_uniform,
+                mode="reset",
+                params={"asset_cfg": SceneEntityCfg("soft"), "position_range": {}, "velocity_range": {}},
+            ),
+            "rigid_reset": EventTermCfg(
+                func=mdp.reset_root_state_uniform,
+                mode="reset",
+                params={"asset_cfg": SceneEntityCfg("rigid"), "pose_range": {}, "velocity_range": {}},
+            ),
+        },
+        recorders=ActionStateRecorderManagerCfg(
+            dataset_export_dir_path=str(args.output),
+            dataset_filename="reset_frames",
+            export_in_record_pre_reset=False,
+            record_post_step_processed_actions=None,  # No actuators produce processed actions.
+        ),
+    )
+    with launch_simulation(cfg, args):
+        from isaaclab.envs import ManagerBasedEnv  # noqa: PLC0415
+
+        env = ManagerBasedEnv(cfg)
+        try:
+            actions = torch.zeros((1, env.action_manager.total_action_dim), device=env.device)
+            env.reset()
+            for _ in range(16):  # Warm up camera resources; discard these observations.
+                env.step(actions)
+            for x_W in (-0.25, 0.25, -0.15):
+                env.event_manager.get_term_cfg("soft_reset").params["position_range"] = {"x": (x_W, x_W)}
+                env.event_manager.get_term_cfg("rigid_reset").params["pose_range"] = {"x": (x_W, x_W)}
+                if args.hard_reset:
+                    env.sim.reset()
+                env.recorder_manager.reset()
+                env.reset()
+                for _ in range(2):
+                    env.step(actions)  # Records the reset observation, then the observation after one step.
+                env.recorder_manager.export_episodes()
+        finally:
+            env.close()
+        # Export after the recorder closes, before Kit shutdown can exit the process.
+        with h5py.File(args.output / "reset_frames.hdf5", "r") as dataset:
+            for name, episode in dataset["data"].items():
+                for frame, rgb in enumerate(episode["obs/rgb"]):
+                    Image.fromarray(rgb).save(args.output / f"{name}_frame_{frame}.png")
 
 
 if __name__ == "__main__":
