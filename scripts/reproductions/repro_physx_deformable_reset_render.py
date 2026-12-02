@@ -3,16 +3,17 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Record the first two observations after each PhysX deformable reset.
+"""Compare reset-time deformable rendering with PhysX or Newton VBD.
 
 Run from the Lab root, with the isaacsim and tetrahedralization extras installed::
 
     uv run python scripts/reproductions/repro_physx_deformable_reset_render.py \\
         --output /tmp/physx-deformable-reset
 
-Add --hard-reset to use record_demos' simulation-reset sequence. The standard
-Lab recorder saves reset_frames.hdf5; its first two RGB observations are also
-exported as PNGs. No teleop device, robot, or downloaded assets are needed.
+Add --physics newton_vbd for the Newton comparison with the same Isaac RTX camera,
+or --hard-reset to use record_demos' simulation-reset sequence. The standard Lab
+recorder saves reset_frames.hdf5; its first two RGB observations are also exported
+as PNGs. No teleop device, robot, or downloaded assets are needed.
 """
 
 import argparse
@@ -41,7 +42,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--output", type=Path, required=True)
 parser.add_argument("--hard-reset", action="store_true")
 parser.add_argument("--reset-renders", type=int, default=1)
-parser.add_argument("--physics", default="isaacsim_physx", choices=["isaacsim_physx"])
+parser.add_argument("--physics", default="isaacsim_physx", choices=["isaacsim_physx", "newton_vbd"])
 add_launcher_args(parser)
 args = parser.parse_args()
 
@@ -133,6 +134,19 @@ def main():
             record_post_step_processed_actions=None,  # No actuators produce processed actions.
         ),
     )
+    if args.physics == "newton_vbd":
+        from isaaclab_newton.sim.spawners.materials import NewtonDeformableBodyMaterialCfg  # noqa: PLC0415
+
+        # Use Newton's deformable schema with equivalent density and elastic constants.
+        material = cfg.scene.soft.spawn.physics_material
+        cfg.scene.soft.spawn.volume_deformable_props = []
+        cfg.scene.soft.spawn.physics_material = NewtonDeformableBodyMaterialCfg(
+            density=material.density,
+            k_mu=material.youngs_modulus / (2.0 * (1.0 + material.poissons_ratio)),
+            k_lambda=material.youngs_modulus
+            * material.poissons_ratio
+            / ((1.0 + material.poissons_ratio) * (1.0 - 2.0 * material.poissons_ratio)),
+        )
     with launch_simulation(cfg, args):
         from isaaclab.envs import ManagerBasedEnv  # noqa: PLC0415
 
