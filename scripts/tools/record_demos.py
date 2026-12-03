@@ -45,9 +45,11 @@ from typing import TYPE_CHECKING
 
 # Isaac Lab simulation launcher
 from isaaclab.app import add_launcher_args, launch_simulation
-from isaaclab.utils.string import list_intersection, string_to_callable
+from isaaclab.cli import load_external_tasks
+from isaaclab.utils.string import list_intersection
 
 from isaaclab_tasks.utils import setup_preset_cli
+from isaaclab_tasks.utils.task_registration import run_task_registration_callback
 
 if TYPE_CHECKING:
     from isaaclab_teleop import XrCameraFeedSession
@@ -137,7 +139,9 @@ parser.add_argument(
 )
 # append simulation launcher cli args
 add_launcher_args(parser)
-# parse the arguments
+# Discover plugins and complete the selected task before preset parsing, including --help.
+load_external_tasks()
+remaining_args_env_registration = run_task_registration_callback(sys.argv[1:])
 args_cli, hydra_args = setup_preset_cli(parser)
 
 # Validate required arguments
@@ -151,12 +155,6 @@ if args_cli.task is None:
 args_cli.enable_cameras = not args_cli.disable_external_cameras
 # the recording UI, the teleop input devices, and the RTX settings use Kit APIs directly
 args_cli.require_kit = True
-
-# Call an external callback if requested.
-remaining_args_env_registration = None
-if args_cli.external_callback:
-    external_callback_function = string_to_callable(args_cli.external_callback, separator=".")
-    remaining_args_env_registration = external_callback_function()
 
 # Hand arguments consumed by neither this parser nor the callback over to Hydra.
 hydra_args = list_intersection(hydra_args, remaining_args_env_registration)

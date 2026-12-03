@@ -38,9 +38,10 @@ Scripts that intersect the remainder with external-callback output (e.g.
 remainder before assigning ``sys.argv`` -- both sides share the same token
 vocabulary::
 
+    load_external_tasks()
+    callback_remaining = run_task_registration_callback(sys.argv[1:])
     args_cli, remaining = setup_preset_cli(parser)
-    if args_cli.external_callback:
-        remaining = list_intersection(remaining, external_callback_function())
+    remaining = list_intersection(remaining, callback_remaining)
     sys.argv = [sys.argv[0]] + remaining
 
 ``setup_preset_cli`` does NOT add launcher flags itself -- callers add them
