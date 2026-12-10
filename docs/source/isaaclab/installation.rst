@@ -254,7 +254,7 @@ backends. Pass a comma-separated list or repeat ``--extra``. No extras conflict,
 any combination resolves into one environment. The ``--extra all`` shortcut installs the
 curated ``ov``, ``rl-games``, ``sb3``, ``skrl``, ``rsl-rl``, ``rerun``, and ``viser`` extras.
 It does not include Isaac Sim or the specialized ``skrl-jax``, ``rlinf``, ``mimic``, ``teleop``,
-``tetrahedralization``, ``video``, and ``leapp`` extras; request them by name:
+``arena``, ``tetrahedralization``, ``video``, and ``leapp`` extras; request them by name:
 
 .. code-block:: bash
 
@@ -280,6 +280,25 @@ checkout.
 
 Head over to the :doc:`/source/isaaclab/quickstart`, which starts with your first task and
 introduces the available commands, RL libraries, backends, and visualizers.
+
+Arena source integration
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+On Linux x86_64, install the optional Arena integration alongside the backends needed
+by your workload:
+
+.. code-block:: bash
+
+   uv sync --extra arena --extra isaacsim --extra teleop
+   uv run --no-sync isaaclab arena --help
+   uv run --no-sync isaaclab arena evaluate --viz none --experiment-config path/to/experiment.yaml
+
+The checkout locks Arena from its configured Git branch and cuRobo from Arena's tested
+Git revision. These source mappings apply to checkout development only. The selected
+Arena branch currently declares version 0.4.0; the compatible published-wheel installation
+requires Arena and its runtime dependencies to be available on the supported package indexes.
+Policy checkpoints, external task plugins, experiment files, and optional policy servers
+must be provided separately.
 
 .. _installation-method-python-env:
 
@@ -460,6 +479,10 @@ have dedicated commands below.
    * - ``mimic`` / ``teleop``
      - Isaac Lab Mimic / teleoperation through Isaac Capture (keyboard, SpaceMouse, gamepad, and XR
        input; see :ref:`isaac-teleop-feature`). The wheel's ``mimic`` extra does not include Robomimic.
+   * - ``arena``
+     - Isaac Lab Arena policy evaluation and task integration (Linux x86_64 only).
+       Source checkouts use the Arena Git branch configured in ``tool.uv.sources``.
+       The extra does not install a simulation backend or external policy servers.
    * - ``fovi``
      - The experimental :doc:`foveated camera </source/experimental-features/foveated_camera>`
        (``isaaclab_fovi``), with the `fovi <https://pypi.org/project/fovi/>`__ sampling library.
@@ -478,7 +501,7 @@ have dedicated commands below.
      - Developer test tooling.
 
 Use ``all`` for the curated list above. Isaac Sim, standalone importers, specialized extras
-(``optix``, ``skrl-jax``, ``rlinf``, ``mimic``, ``teleop``, ``fovi``, ``tetrahedralization``,
+(``arena``, ``optix``, ``skrl-jax``, ``rlinf``, ``mimic``, ``teleop``, ``fovi``, ``tetrahedralization``,
 ``video``, ``leapp``, ``newton-neural``, ``wandb``), and the developer ``test`` tooling remain opt-in.
 
 .. note::

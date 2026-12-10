@@ -112,6 +112,7 @@ def test_all_extra_aggregates_curated_ov_rl_and_visualizer_extras(source_checkou
     reachable = aggregated | {"ovphysx", "ovrtx"}
 
     assert set(optional) - reachable - {"all"} == {
+        "arena",
         "rlinf",
         "torchrl",
         "skrl-jax",

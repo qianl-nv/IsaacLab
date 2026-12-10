@@ -5,14 +5,14 @@
 
 """Generate pyproject.toml for the isaaclab wheel from the root pyproject.toml.
 
-The published wheel bundles every ``isaaclab*`` sub-package as a top-level
-module, so the workspace self-references in the root ``[project.dependencies]``
-and ``[project.optional-dependencies]`` are dropped here; only third-party
-requirements end up in the wheel metadata.
+The published wheel bundles the packages under ``source/`` as top-level modules.
+Their self-references are dropped from wheel metadata, while external distributions
+such as Isaac Lab Arena remain separate requirements.
 """
 
 import re
 import sys
+from pathlib import Path
 
 import tomllib
 
@@ -35,9 +35,15 @@ def _requirement_name(requirement: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
+_bundled_distributions = {_requirement_name(project["name"])}
+for package_pyproject in (Path(root_pyproject_path).parent / "source").glob("isaaclab*/pyproject.toml"):
+    with package_pyproject.open("rb") as file:
+        _bundled_distributions.add(_requirement_name(tomllib.load(file)["project"]["name"]))
+
+
 def _is_workspace_member(requirement: str) -> bool:
-    """Return True for ``isaaclab*`` self-references (bundled into the wheel)."""
-    return _requirement_name(requirement).startswith("isaaclab")
+    """Return whether the requirement is bundled into the aggregate wheel."""
+    return _requirement_name(requirement) in _bundled_distributions
 
 
 _project_name = _requirement_name(project["name"])

@@ -127,10 +127,17 @@ def test_wheel_builder_keeps_explicit_extras_opt_in(source_checkout_root: Path, 
         root_optional = tomllib.load(f)["project"]["optional-dependencies"]
     generated_optional = generated_wheel_project["optional-dependencies"]
 
-    for extra in ("isaacsim", "importers", "tetrahedralization", "newton-neural"):
+    for extra in ("isaacsim", "importers", "tetrahedralization", "newton-neural", "arena"):
         assert generated_optional[extra] == root_optional[extra]
     dependency_names = {_requirement_name(dep) for dep in generated_wheel_project["dependencies"]}
-    assert not dependency_names & {"isaacsim", "isaacsim-asset-isolated", "tinyobjloader", "pytetwild", "newton-neural"}
+    assert not dependency_names & {
+        "isaacsim",
+        "isaacsim-asset-isolated",
+        "tinyobjloader",
+        "pytetwild",
+        "newton-neural",
+        "isaaclab-arena",
+    }
 
 
 def test_wheel_builder_expands_all_extra_into_concrete_requirements(generated_wheel_project: dict):

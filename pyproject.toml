@@ -110,6 +110,9 @@ dependencies = [
 
 [project.optional-dependencies]
 
+# Arena currently supports Linux x86_64; the source branch still declares version 0.4.0.
+arena = ["isaaclab-arena>=0.4,<0.5 ; sys_platform == 'linux' and platform_machine == 'x86_64'"]
+
 tetrahedralization = ["pytetwild[all]>=0.3.0,<0.4"]
 
 video = ["moviepy>=1.0.3,<2.0.0.dev0"]
@@ -423,6 +426,8 @@ explicit = true
 # unsafe-best-match resolves NVIDIA deps with versions mismatched across
 # pypi.nvidia.com and PyPI; prerelease=allow covers prerelease-only packages.
 [tool.uv]
+# Arena's vuer dependency pulls in the obsolete argparse backport, which shadows the standard library.
+exclude-dependencies = ["argparse"]
 index-strategy = "unsafe-best-match"
 prerelease = "allow"
 # Platforms Isaac Lab supports (docs/source/isaaclab/installation.rst and the
@@ -479,6 +484,9 @@ package = false
 egl-probe = { CMAKE_POLICY_VERSION_MINIMUM = "3.5" }
 
 [tool.uv.sources]
+isaaclab-arena = { git = "https://github.com/isaac-sim/IsaacLab-Arena.git", branch = "qianl/feature/arena-isaaclab-cli-lab-main" }
+# Arena's Git source mappings are not inherited by the consuming Lab project.
+nvidia-curobo = { git = "https://github.com/NVlabs/curobo.git", rev = "78fd485fa82d9b9a063fb4985e371814587e666a" }
 newton-neural = { index = "pypi-public" }
 ovstorage = { index = "pypi-public" }
 ovphysx = { index = "pypi-public" }
