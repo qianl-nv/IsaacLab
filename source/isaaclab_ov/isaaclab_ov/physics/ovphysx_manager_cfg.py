@@ -52,17 +52,20 @@ class OvPhysxCfg(PhysicsCfg):
 
     class_type = "{DIR}.ovphysx_manager:OvPhysxManager"
 
-    legacy_joint_friction_replacements: dict[str, tuple[float, float, float]] = {}
+    legacy_joint_friction_replacements: dict[str, tuple[float, float, float] | None] = {}
     """Explicit migration values for legacy USD joint friction.
 
-    Keys are regular expressions matched against the complete joint name. Values are
+    Keys are regular expressions matched against the complete joint name, or the full
+    USD prim path when the expression starts with a slash. Values are
     ``(static effort, dynamic effort, viscous coefficient)`` in SI units: N or N*m,
     and N*s/m or N*m*s/rad. These are calibrated replacement efforts, not converted
     legacy coefficients. Static effort must be at least dynamic effort.
 
     Only the private OVPhysX export is changed.
-    Authored modern friction takes precedence. Unmatched nonzero legacy friction still
-    raises an error; this mapping does not provide a global fallback for unknown assets.
+    Authored modern friction takes precedence. Use a value of None to omit uncalibrated
+    friction on matching joints and report their paths. An explicit calibration wins
+    over an omission rule. Unmatched nonzero legacy friction without a modern value
+    remains an error. Paths refer to authored assets before native environment cloning.
     """
 
     cooked_collider_cache_dir: str | None = DEFAULT_COOKED_COLLIDER_CACHE_DIR

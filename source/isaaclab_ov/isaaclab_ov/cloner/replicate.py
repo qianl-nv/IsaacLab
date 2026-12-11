@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import os
 import re
@@ -347,8 +348,112 @@ def ovphysx_replicate(
     sim.backend_manager._clone_recipes.extend(recipes)
 
 
+def _flatten_for_joint_paths(stage: Usd.Stage, path_patterns: Sequence[re.Pattern]) -> Sdf.Layer:
+    """Expose path-selected instance joints in a private export before flattening renames USD prototypes."""
+    if not path_patterns or not stage.GetPrototypes():
+        return stage.Flatten()
+
+    instance_paths = set()
+    for prim in Usd.PrimRange.Stage(stage, Usd.TraverseInstanceProxies()):
+        if not prim.IsInstanceProxy() or not prim.GetAttribute("physxJoint:jointFriction").HasAuthoredValue():
+            continue
+        if any(pattern.fullmatch(str(prim.GetPath())) for pattern in path_patterns):
+            ancestor = prim.GetParent()
+            while ancestor.IsInstance() or ancestor.IsInstanceProxy():
+                if ancestor.IsInstance():
+                    instance_paths.add(ancestor.GetPath())
+                ancestor = ancestor.GetParent()
+    if not instance_paths:
+        return stage.Flatten()
+
+    session = Sdf.Layer.CreateAnonymous()
+    if stage.GetSessionLayer():
+        session.subLayerPaths = [stage.GetSessionLayer().identifier]
+    private = Usd.Stage.OpenMasked(
+        stage.GetRootLayer(), session, stage.GetPathResolverContext(), stage.GetPopulationMask(), Usd.Stage.LoadNone
+    )
+    private.MuteAndUnmuteLayers(stage.GetMutedLayers(), [])
+    private.SetLoadRules(stage.GetLoadRules())
+    private.SetEditTarget(session)
+    for path in sorted(instance_paths):
+        private.GetPrimAtPath(path).SetInstanceable(False)
+    return private.Flatten()
+
+
+def _migrate_joint_friction(prim, friction, rules, ignored_paths):
+    """Prefer explicit calibration over omission, preserving stronger modern friction opinions."""
+    path = prim.path
+    layer = prim.layer
+    ignore = False
+    values = None
+    for pattern, calibration in rules:
+        if not pattern.fullmatch(str(path) if pattern.pattern.startswith("/") else prim.name):
+            continue
+        if calibration is None:
+            ignore = True
+        elif values is not None:
+            raise ValueError(f"Multiple joint friction replacements match {path}.")
+        else:
+            values = calibration
+
+    axis = {"PhysicsRevoluteJoint": "angular", "PhysicsPrismaticJoint": "linear"}.get(prim.typeName)
+    static_name = f"physxJointAxis:{axis}:staticFrictionEffort"
+    dynamic_name = f"physxJointAxis:{axis}:dynamicFrictionEffort"
+    viscous_name = f"physxJointAxis:{axis}:viscousFrictionCoefficient"
+    time_sampled = bool(layer.ListTimeSamplesForPath(friction.path))
+    if values is None:
+        for name in ("newton:friction", "newton:damping", static_name, dynamic_name, viscous_name):
+            attr = prim.attributes.get(name)
+            if (
+                axis
+                and not time_sampled
+                and attr
+                and (attr.default not in (None, Sdf.ValueBlock()) or layer.ListTimeSamplesForPath(attr.path))
+            ):
+                prim.RemoveProperty(friction)
+                return
+        if ignore:
+            ignored_paths.append(f"{path} ({prim.typeName}{', time-sampled' if time_sampled else ''})")
+            prim.RemoveProperty(friction)
+            return
+
+    if values is None or axis is None or time_sampled:
+        raise ValueError(
+            f"OVPhysX cannot preserve legacy joint friction on {path} ({prim.typeName}, time-sampled={time_sampled})."
+            " Configure legacy_joint_friction_replacements with calibrated efforts for constant hinge or slider"
+            " friction, or explicitly select this joint for omission with None."
+        )
+    # Keep existing modern opinions, including explicit zeros. Migration supplies only
+    # missing properties; the native parser owns Newton/per-axis precedence.
+    schemas = list(prim.GetInfo("apiSchemas").GetAppliedItems()) if prim.HasInfo("apiSchemas") else []
+    schema = f"PhysxJointAxisAPI:{axis}"
+    if schema not in schemas:
+        prim.SetInfo("apiSchemas", Sdf.TokenListOp.CreateExplicit([*schemas, schema]))
+    if "newton:friction" not in prim.attributes:
+        for name, value in zip((static_name, dynamic_name), values[:2], strict=True):
+            if name not in prim.attributes:
+                Sdf.AttributeSpec(prim, name, Sdf.ValueTypeNames.Float).default = value
+    # Validate the effective pair after per-axis overrides and Newton fallback.
+    efforts = []
+    for name in (static_name, dynamic_name):
+        attr = prim.attributes.get(name) or prim.attributes.get("newton:friction")
+        if attr is None or layer.ListTimeSamplesForPath(attr.path):
+            raise ValueError(f"Cannot validate migrated friction on {path}; author constant friction efforts.")
+        value = attr.default
+        if not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+            raise ValueError(f"Invalid migrated friction on {path}: expected finite nonnegative efforts.")
+        efforts.append(value)
+    if efforts[0] < efforts[1]:
+        raise ValueError(f"Invalid migrated friction on {path}: static effort must be >= dynamic effort.")
+    if "newton:damping" not in prim.attributes and viscous_name not in prim.attributes:
+        # Angular USD damping is effort*s/degree; runtime coefficients use radians.
+        value = values[2] * (math.pi / 180.0 if axis == "angular" else 1.0)
+        Sdf.AttributeSpec(prim, viscous_name, Sdf.ValueTypeNames.Float).default = value
+    prim.RemoveProperty(friction)
+
+
 def _convert_legacy_joint_properties(
-    layer: Sdf.Layer, friction_replacements: dict[str, tuple[float, float, float]] | None = None
+    layer: Sdf.Layer, friction_replacements: dict[str, tuple[float, float, float] | None] | None = None
 ) -> None:
     """Translate authored joint properties, including flattened instance prototypes, in place.
 
@@ -357,13 +462,16 @@ def _convert_legacy_joint_properties(
     opinions and per-axis PhysX opinions retain precedence. Friction coefficients have
     no equivalent in the new effort-based schema and must be migrated explicitly.
     """
+    ignored = []
     replacements = []
     for pattern, values in (friction_replacements or {}).items():
-        if len(values) != 3 or not all(math.isfinite(value) and value >= 0 for value in values):
+        if values is not None and (
+            len(values) != 3 or not all(math.isfinite(value) and value >= 0 for value in values)
+        ):
             raise ValueError(
                 f"Invalid joint friction replacement for {pattern}: expected three finite nonnegative values."
             )
-        if values[0] < values[1]:
+        if values is not None and values[0] < values[1]:
             raise ValueError(
                 f"Invalid joint friction replacement for {pattern}: static effort must be >= dynamic effort."
             )
@@ -378,47 +486,7 @@ def _convert_legacy_joint_properties(
         if friction is not None and (
             friction.default not in (None, 0.0, Sdf.ValueBlock()) or layer.ListTimeSamplesForPath(friction.path)
         ):
-            matches = [values for pattern, values in replacements if pattern.fullmatch(prim.name)]
-            if len(matches) > 1:
-                raise ValueError(f"Multiple joint friction replacements match {path}.")
-            axis = {"PhysicsRevoluteJoint": "angular", "PhysicsPrismaticJoint": "linear"}.get(prim.typeName)
-            if not matches or axis is None or layer.ListTimeSamplesForPath(friction.path):
-                raise ValueError(
-                    f"OVPhysX cannot preserve legacy joint friction on {path}. "
-                    "Remove physxJoint:jointFriction and retune NewtonJointAPI newton:friction/newton:damping "
-                    "or configure legacy_joint_friction_replacements with calibrated efforts; "
-                    "the old coefficient has no exact conversion."
-                )
-            static_name = f"physxJointAxis:{axis}:staticFrictionEffort"
-            dynamic_name = f"physxJointAxis:{axis}:dynamicFrictionEffort"
-            # Keep existing modern opinions, including explicit zeros. Migration supplies only
-            # missing properties; the native parser owns Newton/per-axis precedence.
-            schemas = list(prim.GetInfo("apiSchemas").GetAppliedItems()) if prim.HasInfo("apiSchemas") else []
-            schema = f"PhysxJointAxisAPI:{axis}"
-            if schema not in schemas:
-                prim.SetInfo("apiSchemas", Sdf.TokenListOp.CreateExplicit([*schemas, schema]))
-            if "newton:friction" not in prim.attributes:
-                for name, value in zip((static_name, dynamic_name), matches[0][:2], strict=True):
-                    if name not in prim.attributes:
-                        Sdf.AttributeSpec(prim, name, Sdf.ValueTypeNames.Float).default = value
-            # Validate the effective pair after per-axis overrides and Newton fallback.
-            efforts = []
-            for name in (static_name, dynamic_name):
-                attr = prim.attributes.get(name) or prim.attributes.get("newton:friction")
-                if attr is None or layer.ListTimeSamplesForPath(attr.path):
-                    raise ValueError(f"Cannot validate migrated friction on {path}; author constant friction efforts.")
-                value = attr.default
-                if not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
-                    raise ValueError(f"Invalid migrated friction on {path}: expected finite nonnegative efforts.")
-                efforts.append(value)
-            if efforts[0] < efforts[1]:
-                raise ValueError(f"Invalid migrated friction on {path}: static effort must be >= dynamic effort.")
-            viscous_name = f"physxJointAxis:{axis}:viscousFrictionCoefficient"
-            if "newton:damping" not in prim.attributes and viscous_name not in prim.attributes:
-                # Angular USD damping is effort*s/degree; runtime coefficients use radians.
-                value = matches[0][2] * (math.pi / 180.0 if axis == "angular" else 1.0)
-                Sdf.AttributeSpec(prim, viscous_name, Sdf.ValueTypeNames.Float).default = value
-            prim.RemoveProperty(friction)
+            _migrate_joint_friction(prim, friction, replacements, ignored)
         for old_name, new_name, default in (
             ("physxJoint:maxJointVelocity", "newton:velocityLimit", float("inf")),
             ("physxJoint:armature", "newton:armature", 0.0),
@@ -447,6 +515,9 @@ def _convert_legacy_joint_properties(
                 prim.SetInfo("apiSchemas", Sdf.TokenListOp.CreateExplicit([*schemas, "NewtonJointAPI"]))
             attribute = modern or Sdf.AttributeSpec(prim, new_name, old.typeName)
             attribute.default = old.default
+
+    if ignored:
+        logging.getLogger(__name__).warning("Omitted legacy joint friction on: %s", ", ".join(ignored))
 
 
 def _classify_physics(stage: Usd.Stage, source: str) -> tuple[bool, bool]:
@@ -481,7 +552,7 @@ def _serialize_stage(
     full_stage: bool,
     plan: ClonePlan | None = None,
     *,
-    friction_replacements: dict[str, tuple[float, float, float]] | None = None,
+    friction_replacements: dict[str, tuple[float, float, float] | None] | None = None,
     filter_render_only: bool = False,
     preserve_physics_ancestors: bool = False,
 ) -> tuple[str, list[CloneRecipe]]:
@@ -541,7 +612,8 @@ def _serialize_stage(
     originals.update(prototypes.values())
 
     # Materialize only originals on GPU. Each native destination is absent from the export.
-    layer = stage.Flatten()
+    path_patterns = [re.compile(key) for key in (friction_replacements or {}) if key.startswith("/")]
+    layer = _flatten_for_joint_paths(stage, path_patterns)
     _convert_legacy_joint_properties(layer, friction_replacements)
     exported = Usd.Stage.Open(layer)
     xforms = UsdGeom.XformCache()

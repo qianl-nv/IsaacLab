@@ -515,3 +515,56 @@ def test_export_rejects_unrepresentable_legacy_joint_properties(
     with pytest.raises(ValueError, match=f"{message}.*(/Robot/Joint)|(/Robot/Joint).*{message}"):
         _serialize_stage(stage, [], full_stage=True, friction_replacements=replacements)
     assert stage.GetRootLayer().ExportToString() == before
+
+
+def test_friction_profiles_distinguish_instances_of_the_same_fixture(caplog):
+    """Two instances can calibrate or omit the same joint independently in the private physics export."""
+    fixture = Usd.Stage.CreateInMemory()
+    joint = UsdPhysics.RevoluteJoint.Define(fixture, "/Fixture/Door").GetPrim()
+    joint.CreateAttribute("physxJoint:jointFriction", Sdf.ValueTypeNames.Float).Set(0.5)
+    modern = UsdPhysics.PrismaticJoint.Define(fixture, "/Fixture/Drawer").GetPrim()
+    modern.CreateAttribute("physxJoint:jointFriction", Sdf.ValueTypeNames.Float).Set(0.2)
+    modern.CreateAttribute("newton:friction", Sdf.ValueTypeNames.Float).Set(0.0)
+    stage = Usd.Stage.CreateInMemory()
+    for name in ("Fridge", "Stove"):
+        root = stage.DefinePrim(f"/Kitchen/{name}", "Xform")
+        root.GetReferences().AddReference(fixture.GetRootLayer().identifier, "/Fixture")
+        root.SetInstanceable(True)
+    original = stage.GetRootLayer().ExportToString()
+    serialized, _ = _serialize_stage(
+        stage,
+        [],
+        full_stage=True,
+        friction_replacements={"/Kitchen/Fridge/Door": (0, 0, 0.04), "/Kitchen/.*/Door": None},
+    )
+    layer = Sdf.Layer.CreateAnonymous()
+    layer.ImportFromString(serialized)
+    exported = Usd.Stage.Open(layer)
+    for name in ("Fridge", "Stove"):
+        door = exported.GetPrimAtPath(f"/Kitchen/{name}/Door")
+        assert not door.GetAttribute("physxJoint:jointFriction").HasAuthoredValue()
+        attr = door.GetAttribute("physxJointAxis:angular:viscousFrictionCoefficient")
+        if name == "Fridge":
+            assert attr.Get() == pytest.approx(math.radians(0.04))
+        else:
+            assert not attr.HasAuthoredValue()
+        drawer = exported.GetPrimAtPath(f"/Kitchen/{name}/Drawer")
+        assert drawer.GetAttribute("newton:friction").Get() == 0.0
+        assert not drawer.GetAttribute("physxJoint:jointFriction").HasAuthoredValue()
+    assert "/Kitchen/Stove/Door" in caplog.text
+    assert "/Kitchen/Fridge/Door" not in caplog.text
+    assert stage.GetRootLayer().ExportToString() == original
+    assert stage.GetPrimAtPath("/Kitchen/Fridge/Door").IsInstanceProxy()
+
+
+def test_omitting_time_sampled_d6_friction_requires_an_explicit_rule(caplog):
+    stage = Usd.Stage.CreateInMemory()
+    joint = UsdPhysics.Joint.Define(stage, "/Sink/Handle").GetPrim()
+    friction = joint.CreateAttribute("physxJoint:jointFriction", Sdf.ValueTypeNames.Float)
+    friction.Set(0.2, 1.0)
+    with pytest.raises(ValueError, match=r"/Sink/Handle .*PhysicsJoint, time-sampled=True"):
+        _serialize_stage(stage, [], full_stage=True)
+    serialized, _ = _serialize_stage(stage, [], full_stage=True, friction_replacements={"/Sink/.*": None})
+    assert "physxJoint:jointFriction" not in serialized
+    assert "/Sink/Handle (PhysicsJoint, time-sampled)" in caplog.text
+    assert friction.Get(1.0) == pytest.approx(0.2)
