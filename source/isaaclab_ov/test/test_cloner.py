@@ -15,7 +15,7 @@ from isaaclab_ov.cloner.replicate import _serialize_stage
 from isaaclab_ov.physics import OvPhysxCfg
 from isaaclab_ov.physics.ovphysx_manager import OvPhysxManager
 
-from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics
+from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux, UsdPhysics
 
 from isaaclab.assets import AssetBaseCfg
 from isaaclab.cloner import make_clone_plan
@@ -364,6 +364,20 @@ def test_clone_export_preserves_sources_and_independent_assets(full_stage, env_t
             }
         assert stage.GetRootLayer().ExportToString() == before
         assert len(recipes) == 3
+
+
+def test_native_clone_skips_sphere_light_on_separate_stage():
+    """Only the rigid body needs a native physics clone when rendering uses a separate stage."""
+    stage = Usd.Stage.CreateInMemory()
+    body = "/World/envs/env_0/Cube"
+    light = "/World/envs/env_0/SphereLight"
+    UsdPhysics.RigidBodyAPI.Apply(UsdGeom.Cube.Define(stage, body).GetPrim())
+    UsdLux.SphereLight.Define(stage, light)
+    recipes = [(source, [source, source.replace("env_0", "env_1")], [], [0, 1], 0) for source in (body, light)]
+
+    _, native = _serialize_stage(stage, recipes, full_stage=False, filter_render_only=False)
+
+    assert [source for source, *_ in native] == [body]
 
 
 def test_clone_export_rechecks_physics_after_source_edits():
